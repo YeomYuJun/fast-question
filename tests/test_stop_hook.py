@@ -2,6 +2,7 @@
 import json
 import subprocess
 import sys
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from hooks import ask_kb, stop_harvest
@@ -177,11 +178,14 @@ def test_hook_records_cited_items_and_prompts_on_a_missed_search(tmp_path):
     db = _project_db(tmp_path)
     log = tmp_path / "home" / ".fast-question" / "use.jsonl"
     log.parent.mkdir(parents=True)
-    rows = [{"at": "2026-11-25T00:00:00Z", "kind": "miss", "cwd": "d:/fast-question", "items": [], "queries": ["앞 턴 검색어"]},
-            {"at": "2026-11-25T00:20:00Z", "kind": "miss", "cwd": "d:/fast-question", "items": [], "queries": ["RateLimitFilter"]}]
+    # 훅은 MISS_KEEP_DAYS(30일)보다 오래된 miss 기록을 버린다. 날짜를 고정하면 그 기간이 지난 날부터 이 테스트가 실패한다.
+    now = datetime.now(timezone.utc)
+    at = lambda minutes_ago: (now - timedelta(minutes=minutes_ago)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    rows = [{"at": at(30), "kind": "miss", "cwd": "d:/fast-question", "items": [], "queries": ["앞 턴 검색어"]},
+            {"at": at(9), "kind": "miss", "cwd": "d:/fast-question", "items": [], "queries": ["RateLimitFilter"]}]
     log.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows), encoding="utf-8")
     t = _write(tmp_path, [
-        _stamped("RateLimitFilter 가 왜 429 를 내지", "2026-11-25T00:19:32.159Z"),
+        _stamped("RateLimitFilter 가 왜 429 를 내지", (now - timedelta(minutes=10)).strftime("%Y-%m-%dT%H:%M:%S.000Z")),
         _use("mcp__fast-question__kb_search", query="RateLimitFilter"),
         _use("Read", file_path="a"), _use("Grep", pattern="b"),
         _use("Edit", file_path=r"D:\fast-question\x.py"),
