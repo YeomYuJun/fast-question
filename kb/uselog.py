@@ -12,6 +12,7 @@ Q&A 를 등록하는 것은 "이 사실이 다시 필요해진다" 는 예측이
 | kind | 적는 곳 | 뜻 |
 |---|---|---|
 | hook_hit | 즉석 질문 훅 | 사용자 질문에 맞는 항목으로 넣었다 |
+| path_hit | 파일 경로 조회 훅(hooks/path_kb.py) | 세션이 만진 파일을 근거로 둔 항목으로 넣었다. 모델이 찾은 것이 아니라 다시 찾아진 것(RETRIEVED)으로 세지 않는다 |
 | search | 프록시 kb_search | 결과가 있었다(앞쪽 SEARCH_TOP 건) |
 | miss | 프록시 kb_search | 결과가 0건이었다. items 는 비고 queries 에 Claude 가 넣은 검색어를 적는다 |
 | get | 프록시 kb_get | 항목을 읽었다 |

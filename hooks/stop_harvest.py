@@ -31,7 +31,6 @@ kb_search 로 찾았으나 없었던 것을 읽어서 알아낸 턴이면 등록
 `fast-question stop-hook` 으로 등록한다.
 """
 import json
-import os
 import re
 import sys
 from pathlib import Path
@@ -41,7 +40,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from hooks.ask_kb import (ASKED, MISSED_MIN_DAYS, REPORT, grounded, mark_asked, project_of,  # noqa: E402
-                          remote_projects, session_file, show_terms, store_conditions)
+                          remote_projects, session_file, show_terms, source, store_conditions)
 
 READ_TOOLS = ("Read", "Grep", "Glob", "Bash", "PowerShell", "NotebookRead")
 EDIT_TOOLS = ("Write", "Edit", "MultiEdit", "NotebookEdit")
@@ -189,16 +188,11 @@ def main(remote_only: bool = False) -> int:
         prompt, new_state = decide(stats, state if isinstance(state, dict) else None, turn_missed, asked)
         if not prompt:
             return 0
-        from kb.remote import load_credentials
-        cred = load_credentials()
-        if cred and (remote_only or cred["mode"] != "local"):
-            project = project_of(cwd, None, remote_projects(cred))
-        elif remote_only:
+        src = source(remote_only)
+        if src is None:
             return 0
-        else:
-            from kb.config import load_config
-            env = os.environ.get("FAST_QUESTION_CONFIG")
-            project = project_of(cwd, load_config(Path(env) if env else None))
+        cred, cfg = src
+        project = project_of(cwd, None, remote_projects(cred)) if cred else project_of(cwd, cfg)
         if not project:
             return 0
         path.parent.mkdir(parents=True, exist_ok=True)

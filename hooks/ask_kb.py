@@ -14,6 +14,7 @@ mode 가 local 이면(scripts/install.py --local) 자격 증명이 있어도 로
 어떤 실패든 아무것도 출력하지 않고 0 으로 끝나 사용자 입력을 막지 않는다.
 
 설치: scripts/install.py 가 ~/.claude/settings.json 의 hooks.UserPromptSubmit 에 등록한다. 조사 턴 수확 훅은 hooks/stop_harvest.py 다.
+파일 경로 조회 훅(hooks/path_kb.py)이 이 모듈의 조회 경로 판정(source)·조회 함수와 세션 상태 파일(session_file)을 같이 쓴다.
 편집기가 끼워 넣는 태그(<ide_opened_file> 등)는 strip_system_tags 로 벗긴 뒤 판정·검색한다.
 설정 파일: 환경 변수 FAST_QUESTION_CONFIG, 없으면 저장소의 config.json.
 PC 클라이언트 패키지(`fast-question hook`, fq_client/cli.py)는 main(remote_only=True) 로 원격 경로만 쓴다(mode 를 보지 않는다).
@@ -77,39 +78,63 @@ def to_query(prompt: str) -> str:
     return " ".join(w for w in words if w and w.lower() not in _QUESTION_WORDS)
 
 
-def _from_web(query: str, cfg: Config) -> dict:
-    url = f"http://{cfg.host}:{cfg.port}/api/search?" + urlencode({"q": query, "limit": SHOW})
-    with urlopen(url, timeout=WEB_TIMEOUT_S) as r:  # noqa: S310 - 설정의 로컬 주소만 연다
+def _from_web(query: str, cfg: Config, limit: int = SHOW, timeout: float = WEB_TIMEOUT_S) -> dict:
+    url = f"http://{cfg.host}:{cfg.port}/api/search?" + urlencode({"q": query, "limit": limit})
+    with urlopen(url, timeout=timeout) as r:  # noqa: S310 - 설정의 로컬 주소만 연다
         return json.loads(r.read().decode("utf-8"))
 
 
-def _from_db(query: str, cfg: Config) -> dict:
+def _from_db(query: str, cfg: Config, limit: int = SHOW) -> dict:
     from kb.db import connect
     from kb.store import Store
     if not cfg.db_path.exists():
         return {"hits": [], "similar": []}
     conn = connect(cfg.db_path)
     try:
-        return Store(conn, "system").search(query, limit=SHOW)
+        return Store(conn, "system").search(query, limit=limit)
     finally:
         conn.close()
 
 
-def lookup(query: str, cfg: Config) -> dict:
+def lookup(query: str, cfg: Config, limit: int = SHOW, timeout: float = WEB_TIMEOUT_S) -> dict:
     try:
-        return _from_web(query, cfg)
+        return _from_web(query, cfg, limit, timeout)
     except Exception:  # noqa: BLE001 - web 이 꺼져 있거나 응답이 이상하면 DB 를 직접 읽는다
-        return _from_db(query, cfg)
+        return _from_db(query, cfg, limit)
 
 
-def _get_remote(cred: dict, path: str) -> dict:
+def _get_remote(cred: dict, path: str, timeout: float = WEB_TIMEOUT_S) -> dict:
     req = Request(cred["url"] + path, headers={"Authorization": f"Bearer {cred['token']}"})
-    with urlopen(req, timeout=WEB_TIMEOUT_S) as r:  # noqa: S310 - 자격 증명 파일의 https 주소만 연다
+    with urlopen(req, timeout=timeout) as r:  # noqa: S310 - 자격 증명 파일의 https 주소만 연다
         return json.loads(r.read().decode("utf-8"))
 
 
-def remote_lookup(query: str, cred: dict) -> dict:
-    return _get_remote(cred, "/api/search?" + urlencode({"q": query, "limit": SHOW}))
+def remote_lookup(query: str, cred: dict, limit: int = SHOW, timeout: float = WEB_TIMEOUT_S) -> dict:
+    return _get_remote(cred, "/api/search?" + urlencode({"q": query, "limit": limit}), timeout)
+
+
+def source(remote_only: bool = False) -> tuple[dict | None, Config | None] | None:
+    """KB 를 어디서 읽을지. 원격이면 (자격 증명, None), 로컬이면 (None, 설정), 읽을 곳이 없으면 None.
+    세 훅(즉석 질문, 조사 턴 수확, 파일 경로 조회 hooks/path_kb.py)이 같은 판정을 쓴다.
+    자격 증명이 있고 mode 가 local 이 아니면 원격이다. remote_only(PC 클라이언트)는 mode 를 보지 않고, 자격 증명이
+    없으면 로컬 설정·DB 를 읽지 않는다."""
+    from kb.remote import load_credentials
+    cred = load_credentials()
+    if cred and (remote_only or cred["mode"] != "local"):
+        return cred, None
+    if remote_only:
+        return None
+    env = os.environ.get("FAST_QUESTION_CONFIG")
+    return None, load_config(Path(env) if env else None)
+
+
+def find(query: str, src: tuple[dict | None, Config | None], limit: int = SHOW,
+         timeout: float = WEB_TIMEOUT_S) -> tuple[dict, str]:
+    """source() 가 정한 곳에서 찾은 (검색 결과, 항목 주소의 앞부분). 원격 실패는 예외로 올린다(로컬 DB 로 대신 찾지 않는다)."""
+    cred, cfg = src
+    if cred:
+        return remote_lookup(query, cred, limit, timeout), cred["url"]
+    return lookup(query, cfg, limit, timeout), f"http://{cfg.host}:{cfg.port}"
 
 
 def remote_projects(cred: dict, cache: Path | None = None, now: float | None = None) -> dict:
@@ -326,19 +351,14 @@ def main(remote_only: bool = False) -> int:
         query = to_query(prompt)
         if not query:
             return 0
-        from kb.remote import load_credentials
         from kb import uselog
-        cred = load_credentials()
-        cwd = str(data.get("cwd", ""))
-        if cred and (remote_only or cred["mode"] != "local"):
-            res, base = remote_lookup(query, cred), cred["url"]
-            project = project_of(cwd, None, remote_projects(cred))
-        elif remote_only:
+        src = source(remote_only)
+        if src is None:
             return 0
-        else:
-            env = os.environ.get("FAST_QUESTION_CONFIG")
-            cfg = load_config(Path(env) if env else None)
-            res, base, project = lookup(query, cfg), f"http://{cfg.host}:{cfg.port}", project_of(cwd, cfg)
+        cred, cfg = src
+        cwd = str(data.get("cwd", ""))
+        res, base = find(query, src)
+        project = project_of(cwd, None, remote_projects(cred)) if cred else project_of(cwd, cfg)
         hits, _ = pick(query, res)
         uselog.record("hook_hit", [(h["id"], h["question"]) for h in hits], cwd)
         mark_asked(session_id, bool(project and not hits))

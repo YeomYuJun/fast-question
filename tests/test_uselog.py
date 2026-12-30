@@ -68,6 +68,25 @@ def test_proxy_logs_search_get_and_add(tmp_path, monkeypatch):
                     ("add", []), ("update", [(9, "q9")]), ("archive", [(9, "q9")]), ("evidence", [(9, "q9")])]
 
 
+def test_proxy_trims_similar_items_of_search_results():
+    """줄이기 전 서버가 보낸 비슷한 항목도 프록시가 번호·분류·질문·주소로 줄인다. 맞는 항목과 이미 줄어든 결과는 그대로다."""
+    def result(data, is_error=False):
+        return types.CallToolResult(content=[types.TextContent(type="text", text=json.dumps(data))], is_error=is_error)
+    full = {"id": 1, "category_path": "이관 > NAS", "question": "q1", "answer": "긴 답변", "tier": "similar", "score": 0.6,
+            "evidence_state": "none", "version": 1, "url": "http://x/#qa/1"}
+    short = {"id": 1, "category_path": "이관 > NAS", "question": "q1", "url": "http://x/#qa/1"}
+    out = json.loads(proxy.trim_similar(result({"total": 0, "hits": [], "similar": [full]})).content[0].text)
+    assert out == {"total": 0, "hits": [], "similar": [short]}
+    for same in (result({"hits": [full], "similar": []}), result({"hits": [], "similar": [short]}),
+                 result({"id": 1, "question": "q1"}), result({"similar": [full]}, is_error=True),
+                 types.CallToolResult(content=[], is_error=False)):
+        assert proxy.trim_similar(same) is same
+    # 줄인 뒤에도 분류가 남아 학습용 대분류를 가를 수 있다
+    apart = json.loads(proxy.set_apart({"query": "q"}, proxy.trim_similar(result({"hits": [], "similar": [full]})),
+                                       ["이관"]).content[0].text)
+    assert apart["similar"] == [] and apart["study"]["similar"] == [short]
+
+
 def test_proxy_sets_study_categories_apart_from_search_results(tmp_path, monkeypatch):
     from kb import remote
     monkeypatch.setenv("USERPROFILE", str(tmp_path))
