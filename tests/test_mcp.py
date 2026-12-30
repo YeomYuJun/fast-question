@@ -296,6 +296,20 @@ def test_parallel_tool_calls_use_separate_connections(server, db):
     c.close()
 
 
+def test_search_similar_items_carry_no_answer(server):
+    """맞는 항목이 없을 때의 비슷한 항목은 번호·분류·질문·주소만 싣는다. 맞는 항목은 답변까지 그대로 싣는다."""
+    call(server, "kb_add_category", {"name": "이관"})
+    item = call(server, "kb_add", {"category": "이관", "question": ".nas-tmp 가 NAS 안에 있는 이유",
+                                   "answer": "rename 은 같은 볼륨 안에서만 원자적이다."})[1]["item"]
+    for args in ({"query": "NAS 밖에 있는 까닭"}, {"queries": ["NAS 밖에 있는 까닭", "없는말"]}):
+        err, res = call(server, "kb_search", args)
+        assert not err and res["hits"] == []
+        assert res["similar"] == [{"id": item["id"], "category_path": "이관", "question": item["question"],
+                                   "url": f"{WEB}/#qa/{item['id']}"}]
+    hit = call(server, "kb_search", {"query": "rename"})[1]["hits"][0]
+    assert hit["answer"] == item["answer"] and hit["tier"] == "exact"
+
+
 def test_search_syntax_queries_and_regex(server):
     call(server, "kb_add_category", {"name": "이관"})
     for q, a in [("PETRA 를 제거하는 이유", "대상 DB 에서 쓸 수 없다."), ("PETRA 데이터 이관 순서", "복호화 후 옮긴다."),

@@ -5,6 +5,7 @@
 - 근거 spec(kb_add, kb_add_many 항목, kb_evidence add)은 이 PC 에서 capture() 해 captured 로 붙인다(url·note 제외).
 - kb_add_many file= 은 이 PC 의 파일을 읽어 items 로 보낸다. 캡처에 실패한 항목은 그 항목만 오류로 돌려준다.
 - kb_evidence recapture 는 원격 kb_evidence_spec 으로 근거 spec 을 받아 이 PC 에서 다시 캡처한 값을 보낸다.
+- kb_search 결과의 similar 항목을 id·category_path·question·url 로 줄인다(trim_similar). 줄이기 전 서버에 붙어도 같은 결과를 낸다.
 - kb_search 결과에서 이 PC 가 학습용으로 둔 대분류의 항목을 study 키로 떼어 낸다(set_apart, settings.json).
 - 캡처값에는 이 PC 의 device_id 를 origin 으로 붙인다. kb_recheck 는 원격에서 이 PC 의 근거만 받아
   (/api/evidence/check) 이 PC 에서 판정하고 /api/evidence/verdicts 로 보고한다.
@@ -27,6 +28,7 @@ from kb.errors import KbError
 from kb.evidence import capture
 from kb.remote import judge, study_categories
 from mcp_server.instructions import ADD_MANY_DOC, ADD_MANY_FILE, PROXY_INSTRUCTIONS, RECHECK_DOC
+from mcp_server.shape import brief_similar
 
 SERVER_KINDS = ("url", "note", "github")  # 서버가 직접 만드는 근거(github 는 서버가 GitHub API 로 기록·판정한다)
 LOCAL_DOCS = {"kb_add_many": ADD_MANY_DOC + ADD_MANY_FILE, "kb_recheck": RECHECK_DOC}
@@ -170,6 +172,19 @@ def set_apart(args: dict, result: types.CallToolResult, study: list[str]) -> typ
         return result
 
 
+def trim_similar(result: types.CallToolResult) -> types.CallToolResult:
+    """kb_search 결과의 similar 항목을 mcp_server/shape.py 의 모양으로 줄인다. 서버가 이미 줄여 보냈으면 그대로 돌려준다.
+    원격 서버가 이 PC 의 프록시보다 옛 코드일 수 있어 프록시에서도 줄인다. 결과 형식이 다르면 손대지 않는다."""
+    try:
+        if result.is_error:
+            return result
+        data = json.loads(result.content[0].text)
+        out = brief_similar(data)
+        return result if out == data else text_result(out)
+    except Exception:  # noqa: BLE001 - 줄이지 못하면 서버 결과를 그대로 돌려준다
+        return result
+
+
 USE_KINDS = {"kb_search": "search", "kb_get": "get", "kb_add": "add", "kb_update": "update", "kb_archive": "archive",
              "kb_evidence": "evidence"}
 
@@ -211,7 +226,7 @@ def build_proxy(remote: Remote) -> Server:
             args = dict(params.arguments or {})
             result = await forward(remote, params.name, args)
             if params.name == "kb_search":
-                result = set_apart(args, result, study_categories())
+                result = set_apart(args, trim_similar(result), study_categories())
             log_use(params.name, args, result)
             return result
         except KbError as e:

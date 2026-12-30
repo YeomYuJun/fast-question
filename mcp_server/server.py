@@ -4,6 +4,7 @@
 KbError 는 도구 오류로 돌려준다. 버전 충돌이면 메시지에 현재 값을 붙인다.
 web_url 은 웹 화면 주소(로컬 http://127.0.0.1:<port>, 원격 public_url)다. kb_add·kb_add_many(created)·kb_update·kb_get 결과와
 kb_search 의 hits·similar 항목에 그 Q&A 를 펼치는 주소 url = <web_url>/#qa/<id> 를 넣는다.
+kb_search 의 similar 항목은 id·category_path·question·url 만 싣는다(mcp_server/shape.py). 답변은 kb_get 으로 읽는다.
 kb_search 의 hits 중 열린 정리 건(kb/cleanup.py)이 있는 항목에는 cleanup = [규칙 이름] 을 붙인다.
 remote=True 는 원격 서버(web/mcp_http.py)다. 서버 파일을 읽는 kb_add_many file= 을 거부하고(도구 설명도
 file 대신 items 를 쓰라고 적는다), 근거 재기록은
@@ -24,6 +25,7 @@ from kb.rules import check_claude_qa
 from kb.store import Store
 from mcp_server.instructions import (ADD_MANY_DOC, ADD_MANY_FILE, ADD_MANY_REMOTE, PROXY_INSTRUCTIONS,
                                      RECHECK_DOC, RECHECK_REMOTE, REMOTE_INSTRUCTIONS)
+from mcp_server.shape import brief
 
 READ = ToolAnnotations(read_only_hint=True)
 WRITE = ToolAnnotations(read_only_hint=False, destructive_hint=False)
@@ -107,7 +109,8 @@ def build_server(open_store: Callable[[], Store], *, web_url: str, remote: bool 
         regex=true treats query as a regular expression (at most 200 characters, no nested repetition) over questions and
         answers, without syntax, synonyms or morphology.
         tier of a hit is exact (literal match), synonym, or morph (morphology: inflection and particle differences).
-        When hits is empty, similar holds close results. category is "<top>" or "<top> > <sub>".
+        When hits is empty, similar holds close results with id, category_path, question and url only (no answer);
+        read the one you need with kb_get. category is "<top>" or "<top> > <sub>".
         If the server has a public knowledge layer, public.hits separately holds public Q&As loaded by the operator
         (scope=public, read-only). Read a public item with kb_get(id, public=true); add it to your own DB with kb_add."""
         def go(s: Store):
@@ -122,7 +125,7 @@ def build_server(open_store: Callable[[], Store], *, web_url: str, remote: bool 
             marks = cleanup.open_rules(s.conn, [h["id"] for h in res["hits"]])
             hits = [{**hit(h), "cleanup": marks[h["id"]]} if h["id"] in marks else hit(h) for h in res["hits"]]
             out = {**head, "total": res["total"], "groups": res["groups"],
-                   "hits": hits, "similar": [hit(h) for h in res["similar"]], "morph": res["morph"]}
+                   "hits": hits, "similar": [brief(hit(h)) for h in res["similar"]], "morph": res["morph"]}
             if not regex:
                 public_kb.attach(out, public(), " ".join(queries) if queries else query, base, limit=limit, shape=_hit)
             return with_hint(s, out)
